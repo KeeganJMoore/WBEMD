@@ -1,3 +1,11 @@
+# --- MATLAB Patterns ---
+*.asv
+*.m~
+*.slx~
+*.mex* # Ignore all compiled MEX files (see below)
+.metadata/
+helpsearch*/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
