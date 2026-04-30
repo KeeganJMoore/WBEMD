@@ -17,8 +17,16 @@ git clone https://github.com/MoDAL-Lab/WBEMD.git
 
 2. Add to Path: Open MATLAB and add the WBEMD folder (and subfolders) to your path.
 
-3. *Requirements:* * MATLAB (R2024a or newer recommended).
+3. **Requirements:** MATLAB (R2024a or newer recommended).
 
 * Signal Processing Toolbox.
 
 * Global Optimization Toolbox.
+
+# Contact
+**Keegan J. Moore, PhD**
+Associate Professor
+Moore Dynamics and Analytics Laboratory (MoDAL)
+Georgia Institute of Technology
+[kmoore@gatech.edu](mailto:kmoore@gatech.edu)
+[MoDAL Website](https://modal.ae.gatech.edu/)
