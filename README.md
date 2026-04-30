@@ -27,7 +27,11 @@ git clone https://github.com/MoDAL-Lab/WBEMD.git
 **Keegan J. Moore, PhD**
 
 Associate Professor
+
 Moore Dynamics and Analytics Laboratory (MoDAL)
+
 Georgia Institute of Technology
+
 [kmoore@gatech.edu](mailto:kmoore@gatech.edu)
+
 [MoDAL Website](https://modal.ae.gatech.edu/)
