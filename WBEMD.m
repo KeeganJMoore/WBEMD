@@ -115,17 +115,21 @@ function IMF = WBEMD(time,signal,minFreq,maxFreq,charFreq,options)
 %
 % Dependencies
 % ---------------------------------------------
-% This code depends on the EMD package developed by Flandrin and Rilling
+% This code relies on the following MATLAB toolboxes:
+%      1. Signal Processing
+%      2. Global Optimization
+% 
+% The code uses the EMD in the Signal Processing toolbox, but is fastest using 
+% the emdc_fix function developed by Flandrin and Rilling
 % that can be downloaded from http://perso.ens-lyon.fr/patrick.flandrin/emd.html.
-% Most importantly, the code requires the mex version of emdc_fix that
-% comes with the above EMD package and it must be in the same folder as
-% wbemd. This requires that an appropriate compiler be installed on your
-% computer prior to the installation of the EMD package. A list of suitable
-% compilers is provided by Mathworks at https://www.mathworks.com/support/compilers.html.
+% The emdc_fix function needs to be compiled into a .mex file, which requires
+% an appropriate compiler on your computer prior to the installation of the EMD 
+% package. A list of suitable compilers is provided by Mathworks at 
+% https://www.mathworks.com/support/compilers.html.
 %
 % Copyright
 % ---------------------------------------------
-% Copyright (c) Keegan J. Moore, 2025
+% Copyright (c) Keegan J. Moore, 2026
 % kmoore@gatech.edu
 %
 % Citations
@@ -156,7 +160,19 @@ arguments
     options.mirrorChop1 cell = {};
     options.mirrorChop2 cell = {};
     options.Mirror struct = [];
+    options.closelySpacedThreshold double = 20;
+    options.iterDisplay = 'none';
 end
+
+if isempty(ver('globaloptim'))
+    error('WBEMD requires the Global Optimization Toolbox to run patternsearch.');
+end
+
+if isempty(ver('signal'))
+    error('WBEMD:DependencyError', ...
+        'WBEMD requires the Signal Processing Toolbox for the built-in EMD.');
+end
+
 if ~isfield(options.Mirror,'On'); options.Mirror(1).On = 0; end
 
 
@@ -168,6 +184,7 @@ motherWaveletFreq = options.motherWaveletFreq;
 breakers = 0;
 M = size(signal,2);
 
+% Set max number of IMFs to 1 to prevent EMD from extracting spurious IMFs
 EMD_OPTs.MAXMODES = 1;
 
 NumIMFs = 0;
@@ -200,9 +217,14 @@ for b = 1:M
     m = 1;
     tic
     while(1)
+        % Adaptive Frequency Scaling: Shift the wavelet window to maintain resolution for lower
+        % -frequency modes. This ensures that we compute the CWT only for a window that captures 
+        % the relevant dynamics.
         if fg(o) < iterMaxFreq/2.5
             iterMaxFreq = iterMaxFreq/2;
         end
+        
+        % Mirror the signal as specified by the user.
         if options.Mirror.On == 1
             if fg(o) == fmirr(m)
 
@@ -238,7 +260,12 @@ for b = 1:M
             end
         end
 
-        if fg(o)/fg(o+1) > 20
+        % If the characteristic frequencies are not closely spaced, we apply the standard 
+        % EMD with a standard masking signal to prevent mixing due to intermittency. In 
+        % practice we found that WBEMD produces better IMFs than standard EMD+masking signals
+        % even when the frequency ratio is >2. Thus, the default value for the closely
+        % spaced threshold is 20. 
+        if fg(o)/fg(o+1) > options.closelySpacedThreshold % Default is 20
             fprintf('\nComputing IMF %g of of Time Series %g.\n',o,b)
             F1 = fg(o);
 
@@ -248,11 +275,21 @@ for b = 1:M
                 masksig = max(X_emd)*(cos(F1*ti));
             end
 
-            iter = 100;
-            [imf1,~] = emd(X_emd+masksig,"SiftMaxIterations",100,"MaxNumIMF",1,"SiftRelativeTolerance",0.05);
-            [imf2,~] = emd(X_emd-masksig,"SiftMaxIterations",100,"MaxNumIMF",1,"SiftRelativeTolerance",0.05);
-            % [imf1,~] = emdc_fix(ti,X_emd+masksig,iter,1);
-            % [imf2,~] = emdc_fix(ti,X_emd-masksig,iter,1);
+            % We've found that applying 100 iterations of the sifting algorithm results in
+            % better IMFs, generally, than stopping at some tolerance. Thus, all EMD calls
+            % perform 100 iterations to extract the IMF.
+            if exist('emdc_fix', 'file') == 3 % 3 = MEX-file
+                [imf1, ~] = emdc_fix(time, X_emd + masksig, 100, 1);
+                [imf2, ~] = emdc_fix(time, X_emd - masksig, 100, 1);
+            else
+                [imf11,rem1] = emd(X_emd+masksig,"SiftMaxIterations",100,"MaxNumIMF",1,"SiftRelativeTolerance",0);
+                [imf21,rem2] = emd(X_emd-masksig,"SiftMaxIterations",100,"MaxNumIMF",1,"SiftRelativeTolerance",0);
+                imf1 = [imf11';rem1'];
+                imf2 = [imf21';rem2'];
+            end
+
+            % Occasionally, the two IMFs have different sizes. This code fixes that issue. 
+            % This is exceedingly rare. 
             if size(imf1,1) ~= size(imf2,1)
                 warning('emd:warning',['the two sets of IMFs have different sizes: ',int2str(size(imf1,1)),' and ',int2str(size(imf2,1)),' IMFs.'])
             end
@@ -268,10 +305,14 @@ for b = 1:M
             end
             IMF_Proc(1,1,:,:) = (imf1+imf2)/2;
             NumIMFs = NumIMFs+1;
+
+        % Apply WBEMD
         else
 
             NumMaskSig = NumMaskSig+1;
-            Opts = optimoptions('patternsearch','TolMesh',1e-8);
+            Opts = optimoptions('patternsearch','TolMesh',1e-8,'disp',options.iterDisplay);
+
+            % Calculate the local frequency bandwidht that the optimizer is allowed to play in.
             if size(fg,2) == 1
                 if o == 1
                     fr_std = abs(fg(o)-fg(o+1));
@@ -292,6 +333,7 @@ for b = 1:M
 
             [freq,modx] = WaveletTransform(time,signal(:,b),minFreq,iterMaxFreq, ...
                 'numFreq',numFreq,'motherWaveletFreq',motherWaveletFreq,'Mirror',0);
+            
             modx(isnan(modx))=0;
             if options.Mirror.On == 1
                 if fg(o,1) == fmirr(m)
@@ -303,7 +345,7 @@ for b = 1:M
             freqx = sum(freq <= (fg(o,1) - (fg(o,1)-fg(o+1,1))/4));
             modx_normer = max(maxmodx(freqx:end));
             x0 = [1.1 1.1];
-            lb = [-1.3 1];
+            lb = [0 1];
             ub = [1.3 3];
             if length(freq(maxmodx == modx_normer)) > 1
                 freq_normer = mean(freq(maxmodx == modx_normer));
@@ -312,6 +354,7 @@ for b = 1:M
             end
             check_hbound = 1.1;
 
+            % We build a library of Gaussian functions
             ilen = 200;
             jlen = 200;
             mod_criteria1 = zeros(numFreq+1,ilen,jlen);
@@ -354,29 +397,31 @@ for b = 1:M
                 masksig = max(abs(X_emd))*(z(1)*cos(2*pi*fg(o)*z(2)*ti));
             end
 
-            try
 
-                [imf1,~] = emdc_fix(ti,X_emd+masksig,100,1);
-                [imf2,~] = emdc_fix(ti,X_emd-masksig,100,1);
-
-                S1 = size(imf1,1);
-                S2 = size(imf2,1);
-                if S1 ~= S2
-                    if S1 < S2
-                        tmp = imf1;
-                        imf1 = imf2;
-                        imf2 = tmp;
-                    end
-                    imf2(max(S1,S2),1) = 0;
-                end
-                IMF_Proc = (imf1+imf2)/2;
-            catch
-                EMD_OPTs = [];
-                EMD_OPTs.MAXMODES = 1;
-                EMD_OPTs.MASK = masksig;
-                EMD_OPTs.MAXITERATIONS = 100;
-                [IMF_Proc,~] = emd(X_emd,EMD_OPTs);
+            % We've found that applying 100 iterations of the sifting algorithm results in
+            % better IMFs, generally, than stopping at some tolerance. Thus, all EMD calls
+            % perform 100 iterations to extract the IMF.
+            if exist('emdc_fix', 'file') == 3 % 3 = MEX-file
+                [imf1, ~] = emdc_fix(time, X_emd + masksig, 100, 1);
+                [imf2, ~] = emdc_fix(time, X_emd - masksig, 100, 1);
+            else
+                [imf11,rem1] = emd(X_emd+masksig,"SiftMaxIterations",100,"MaxNumIMF",1,"SiftRelativeTolerance",0);
+                [imf21,rem2] = emd(X_emd-masksig,"SiftMaxIterations",100,"MaxNumIMF",1,"SiftRelativeTolerance",0);
+                imf1 = [imf11';rem1'];
+                imf2 = [imf21';rem2'];
             end
+
+            S1 = size(imf1,1);
+            S2 = size(imf2,1);
+            if S1 ~= S2
+                if S1 < S2
+                    tmp = imf1;
+                    imf1 = imf2;
+                    imf2 = tmp;
+                end
+                imf2(max(S1,S2),1) = 0;
+            end
+            IMF_Proc = (imf1+imf2)/2;
 
         end
         toc
@@ -426,6 +471,84 @@ for b = 1:M
     IMF_Keep = [];
     Rem_Keep = [];
 end
+end
+
+
+function P = WBEMDObjFun(z,time,X_emd,modx_normer,minFreq,maxFreq,numFreq,motherWaveletFreq,mod_criteria1,mod_criteria2,checksval,fg,gamma,delta,Omega)
+% Construct the masking signal
+
+masksig = max(abs(X_emd))*(z(1)*sin(2*pi*fg(1)*z(2)*time));
+
+% Extract IMFs using either emdc_fix or emd
+if exist('emdc_fix', 'file') == 3 % 3 = MEX-file
+    [imf1, ~] = emdc_fix(time, X_emd + masksig, 100, 1);
+    [imf2, ~] = emdc_fix(time, X_emd - masksig, 100, 1);
+    
+else
+
+    [imf11,rem1] = emd(X_emd+masksig,"SiftMaxIterations",100,"MaxNumIMF",1,"SiftRelativeTolerance",0);
+    [imf21,rem2] = emd(X_emd-masksig,"SiftMaxIterations",100,"MaxNumIMF",1,"SiftRelativeTolerance",0);
+
+    imf1 = [imf11';rem1'];
+    imf2 = [imf21';rem2'];
+end
+
+
+% Occasionally the two IMFs will have different sizes. This code corrects that issue. Note that
+% this is exceedingly rare.
+S1 = size(imf1,1);
+S2 = size(imf2,1);
+if S1 ~= S2
+    if S1 < S2
+        tmp = imf1;
+        imf1 = imf2;
+        imf2 = tmp;
+    end
+    imf2(max(S1,S2),1) = 0;
+end
+
+% Remove the masking signal
+IMF = (imf1+imf2)/2;
+
+
+% Compute the wavelet transform of the IMF and normalize it. 
+[fr,modIMF] = WaveletTransform(time,IMF(1,:)',minFreq,maxFreq, ...
+    'numFreq',numFreq,'motherWaveletFreq',motherWaveletFreq);
+
+modIMF(isnan(modIMF)) = 0;
+maxmodIMF = max(modIMF)/modx_normer;
+
+
+% Penalty Phase 1: Ensure the extracted IMF satisfies the energy threshold (gamma).
+if max(maxmodIMF) < gamma || max(maxmodIMF) > 1.25
+    P = 1e15;
+% Penalty Phase 2: Penalize leakage into adjacent frequency bins (delta).
+elseif max(maxmodIMF(fr <= fg(2))) > delta
+    P = 1e15;
+% Penalty Phase 3: Enforce frequency ordering (Omega) to prevent mode-swapping
+elseif fr(maxmodIMF == max(maxmodIMF)) < Omega
+    P = 1e15;
+else
+    checkstest = mod_criteria1-maxmodIMF';
+    checkstest2 = mod_criteria2-maxmodIMF';
+    chs(:,:) = sum(checkstest < 0);
+    chs2(:,:) = sum(checkstest2 < 0);
+    [minval,minIndexes1] = min(chs(:));
+    [minval2,~] = min(chs2(:));
+
+    if minval ~= 0
+        if minval2 ~= 0
+            P = checksval(end)*2;
+        else
+            P = checksval(end);
+        end
+    elseif minval2 ~= 0
+        P = checksval(end);
+    else
+        P = checksval(minIndexes1);
+    end
+end
+
 end
 
 function [freq,modulus] = WaveletTransform(time,signal,minFreq,maxFreq,options)
